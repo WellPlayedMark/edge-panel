@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pomodoro</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #131a22; --line: #1f2a36;
+    --text: #e8eef4; --muted: #7d8b99;
+    --focus: #109DD3; --short: #2fbf71; --long: #9b7bf0;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden;
+    user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+  .wrap { height: 100vh; display: grid; grid-template-columns: 1fr;
+    gap: 1.2vh; padding: 1.6vh; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 2vh;
+    min-width: 0; overflow: hidden; position: relative; }
+
+  /* Calendar */
+  .cal iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .cal.dark iframe { filter: invert(.92) hue-rotate(180deg); }
+  .setup { position: absolute; inset: 0; display: flex; flex-direction: column;
+    justify-content: center; padding: 4vh; gap: 2vh; }
+  .setup h2 { font-size: 4.6vh; font-weight: 600; }
+  .setup p { font-size: 3.2vh; color: var(--muted); line-height: 1.4; }
+  .setup code { color: var(--focus); }
+
+  /* Pomodoro */
+  .pomo { display: flex; flex-direction: column; justify-content: space-between;
+    padding: 3vh; --accent: var(--focus); }
+  .pomo[data-mode="short"] { --accent: var(--short); }
+  .pomo[data-mode="long"]  { --accent: var(--long); }
+  .top { display: flex; justify-content: space-between; align-items: center; }
+  .modes { display: flex; gap: 1vh; }
+  .chip { font-size: 3.2vh; padding: 1vh 2vh; border-radius: 99px; font-family: inherit;
+    border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+  .chip.on { border-color: var(--accent); color: var(--accent); }
+  .clock { font-size: 3.6vh; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .center { display: flex; align-items: center; justify-content: center; gap: 5vh; }
+  .ring { position: relative; height: 52vh; aspect-ratio: 1; flex: none; }
+  .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 7; }
+  .ring .track { stroke: var(--line); }
+  .ring .prog { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .5s linear; }
+  .ring .t { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 13vh; font-weight: 300; font-variant-numeric: tabular-nums; }
+  .info { min-width: 0; }
+  .label { font-size: 4.4vh; font-weight: 600; color: var(--accent); }
+  .sub { font-size: 3.2vh; color: var(--muted); margin-top: 1vh; }
+  .dots { display: flex; gap: 1.2vh; margin-top: 2vh; }
+  .dots i { width: 2.6vh; height: 2.6vh; border-radius: 50%; border: 2px solid var(--line); }
+  .dots i.done { background: var(--focus); border-color: var(--focus); }
+  .controls { display: flex; gap: 1.2vh; }
+  .btn { flex: 1; font-size: 4.2vh; font-weight: 600; padding: 2.4vh 0; border-radius: 1.4vh;
+    border: 0; cursor: pointer; font-family: inherit; color: #fff; background: var(--line); }
+  .btn.go { background: var(--accent); }
+  .btn:active, .chip:active { transform: scale(.97); }
+
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card pomo" id="pomo" data-mode="focus">
+    <div class="top">
+      <div class="modes">
+        <button class="chip on" data-mode="focus">Focus</button>
+        <button class="chip" data-mode="short">Break</button>
+        <button class="chip" data-mode="long">Long</button>
+      </div>
+      <div class="clock" id="clock"></div>
+    </div>
+    <div class="center">
+      <div class="ring">
+        <svg viewBox="0 0 100 100">
+          <circle class="track" cx="50" cy="50" r="44"/>
+          <circle class="prog" id="prog" cx="50" cy="50" r="44"/>
+        </svg>
+        <div class="t" id="time">25:00</div>
+      </div>
+      <div class="info">
+        <div class="label" id="label">Focus</div>
+        <div class="sub" id="sub">Tap Start</div>
+        <div class="dots" id="dots"><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+    <div class="controls">
+      <button class="btn go" id="startBtn">Start</button>
+      <button class="btn" id="skipBtn">Skip</button>
+      <button class="btn" id="resetBtn">Reset</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ---------- Settings (override with URL params) ----------
+  // ?focus=25&short=5&long=15 Pomodoro lengths in minutes
+  // &sound=0                  mute the chime
+  const q = new URLSearchParams(location.search);
+  const TZ = 'America/New_York';
+  const LEN = { focus: +(q.get('focus') || 25), short: +(q.get('short') || 5), long: +(q.get('long') || 15) };
+  const SOUND = q.get('sound') !== '0';
+
+  // ---------- Pomodoro ----------
+  const $ = id => document.getElementById(id);
+  const C = 2 * Math.PI * 44;
+  $('prog').style.strokeDasharray = C;
+
+  let mode = 'focus', total = LEN.focus * 60000, endAt = null, left = total, doneCount = 0;
+  const NAMES = { focus: 'Focus', short: 'Short break', long: 'Long break' };
+  const pad = n => String(n).padStart(2, '0');
+  const fmt = ms => { const s = Math.ceil(ms / 1000); return Math.floor(s / 60) + ':' + pad(s % 60); };
+  const fmtClock = d => new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ }).format(d);
+
+  function setMode(m, autoStart = false) {
+    mode = m; total = LEN[m] * 60000; left = total; endAt = autoStart ? Date.now() + total : null;
+    $('pomo').dataset.mode = m;
+    document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.mode === m));
+    render();
+  }
+
+  function render() {
+    if (endAt) left = Math.max(0, endAt - Date.now());
+    $('time').textContent = fmt(left);
+    $('prog').style.strokeDashoffset = C * (left / total);
+    $('label').textContent = NAMES[mode];
+    $('startBtn').textContent = endAt ? 'Pause' : (left < total ? 'Resume' : 'Start');
+    $('sub').textContent = endAt ? 'Ends ' + fmtClock(new Date(endAt)) : (left < total ? 'Paused' : 'Tap Start');
+    [...$('dots').children].forEach((d, i) => d.classList.toggle('done', i < doneCount % 4 || (doneCount && doneCount % 4 === 0 && mode === 'long')));
+    $('clock').textContent = fmtClock(new Date());
+    if (endAt && left === 0) finish();
+  }
+
+  function finish() {
+    endAt = null; chime();
+    if (mode === 'focus') {
+      doneCount++;
+      setMode(doneCount % 4 === 0 ? 'long' : 'short', true);
+    } else {
+      if (mode === 'long') doneCount = 0;
+      setMode('focus', false);
+    }
+  }
+
+  function chime() {
+    if (!SOUND) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      [0, .25, .5].forEach((t, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = [660, 880, 990][i];
+        g.gain.setValueAtTime(.0001, ctx.currentTime + t);
+        g.gain.exponentialRampToValueAtTime(.25, ctx.currentTime + t + .02);
+        g.gain.exponentialRampToValueAtTime(.0001, ctx.currentTime + t + .4);
+        o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + .45);
+      });
+    } catch (e) {}
+  }
+
+  $('startBtn').onclick = () => {
+    if (endAt) { left = Math.max(0, endAt - Date.now()); endAt = null; }
+    else endAt = Date.now() + left;
+    render();
+  };
+  $('skipBtn').onclick = () => { endAt = Date.now(); render(); };
+  $('resetBtn').onclick = () => { doneCount = 0; setMode('focus'); };
+  document.querySelectorAll('.chip').forEach(c => c.onclick = () => setMode(c.dataset.mode));
+
+  setMode('focus');
+  setInterval(render, 250);
+</script>
+</body>
+</html>
